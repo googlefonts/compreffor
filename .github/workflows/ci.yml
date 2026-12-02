@@ -7,6 +7,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 env:
   CIBW_TEST_REQUIRES: "pytest -rrequirements.txt"
   CIBW_TEST_COMMAND: "pytest --pyargs compreffor"
@@ -18,20 +21,20 @@ jobs:
     name: Build Source Distribution
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       with:
         submodules: recursive
         # setuptools_scm won't work with shallow clone; fetch all history
         fetch-depth: 0
     - name: Set up Python
-      uses: actions/setup-python@v6
+      uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
       with:
         python-version: "3.x"
     - name: Build sdist
       run: pipx run build --sdist
     - name: Check metadata
       run: pipx run twine check dist/*.tar.gz
-    - uses: actions/upload-artifact@v5
+    - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
       with:
         path: dist/*.tar.gz
         name: sdist
@@ -74,12 +77,12 @@ jobs:
             build: "*"
             skip: "cp38-* cp39-* cp314t-* pp*"
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       with:
         submodules: recursive
         fetch-depth: 0
     - name: Set up Python
-      uses: actions/setup-python@v6
+      uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
       with:
         python-version: "3.x"
     - name: Install dependencies
@@ -92,7 +95,7 @@ jobs:
         CIBW_MANYLINUX_X86_64_IMAGE: ${{ matrix.CIBW_MANYLINUX_X86_64_IMAGE }}
         CIBW_ARCHS: ${{ matrix.arch }}
         CIBW_SKIP: ${{ matrix.skip }}
-    - uses: actions/upload-artifact@v5
+    - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
       with:
         path: wheelhouse/*.whl
         name: wheels-${{ matrix.os }}-${{ matrix.arch }}-${{ matrix.type }}
@@ -108,8 +111,8 @@ jobs:
       id-token: write
 
     steps:
-    - uses: actions/checkout@v6
-    - uses: actions/download-artifact@v6
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+    - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
       with:
         path: dist
         merge-multiple: true
@@ -139,10 +142,56 @@ jobs:
 
     - name: Create GitHub release
       id: create_release
-      uses: softprops/action-gh-release@v2
+      uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
       with:
         body_path: "${{ runner.temp }}/release_notes.md"
         draft: false
         prerelease: ${{ env.IS_PRERELEASE }}
 
-    - uses: pypa/gh-action-pypi-publish@v1.13.0
+    - name: Set up Python
+      uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      with:
+        python-version: "3.x"
+    - name: Install twine
+      run: python3 -m pip install --upgrade pip twine
+    - name: Authenticate to Google Cloud (OSS Exit Gate WIF)
+      uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+      with:
+        workload_identity_provider: 'projects/305452601764/locations/global/workloadIdentityPools/builders/providers/github'
+    - name: Set up Cloud SDK
+      uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+    - name: Clean up stale releases from staging repo
+      run: |
+        set -euo pipefail
+        packages=$(gcloud artifacts packages list \
+          --project="oss-exit-gate-prod" \
+          --location="us" \
+          --repository="compreffor--pypi" \
+          --format="value(name)" 2>/dev/null || true)
+        for pkg in ${packages}; do
+          gcloud artifacts packages delete "${pkg}" \
+            --project="oss-exit-gate-prod" \
+            --location="us" \
+            --repository="compreffor--pypi" \
+            --quiet || true
+        done
+    - name: Stage package in OSS Exit Gate Artifact Registry and trigger release
+      env:
+        RUN_ID: ${{ github.run_id }}
+        RUN_ATTEMPT: ${{ github.run_attempt }}
+      run: |
+        set -euo pipefail
+        set +x
+        TOKEN="$(gcloud auth print-access-token)"
+        echo "::add-mask::${TOKEN}"
+        TWINE_USERNAME="oauth2accesstoken" TWINE_PASSWORD="${TOKEN}" \
+          python3 -m twine upload \
+            --repository-url https://us-python.pkg.dev/oss-exit-gate-prod/compreffor--pypi/ \
+            --non-interactive \
+            --skip-existing \
+            dist/*
+        unset TOKEN
+        printf '{"publish_all": true}\n' > manifest.json
+        unset CLOUDSDK_CORE_PROJECT
+        gcloud storage cp manifest.json \
+          "gs://oss-exit-gate-prod-projects-bucket/compreffor/pypi/manifests/manifest-${RUN_ID}-${RUN_ATTEMPT}.json"
